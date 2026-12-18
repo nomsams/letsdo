@@ -19,8 +19,8 @@ const bundle = await build({entryPoints:['src/main.ts'],bundle:true,write:false,
 }]});
 const source=bundle.outputFiles[0].text;
 const tick=()=>new Promise(resolve=>setTimeout(resolve,0));
-function app(nativeShare=false,appearance:{theme?:string;systemDark?:boolean;storageBlocked?:boolean;visualHeight?:number;devices?:'denied'|'allow'|'mic-denied'|'camera-denied'}={}){
- const win=new Window({url:'http://localhost:5173/',width:390,height:844,settings:{enableJavaScriptEvaluation:true,disableCSSFileLoading:true,disableJavaScriptFileLoading:true}});
+function app(nativeShare=false,appearance:{theme?:string;systemDark?:boolean;storageBlocked?:boolean;visualHeight?:number;devices?:'denied'|'allow'|'mic-denied'|'camera-denied';hash?:string}={}){
+ const win=new Window({url:'http://localhost:5173/'+(appearance.hash||''),width:390,height:844,settings:{enableJavaScriptEvaluation:true,disableCSSFileLoading:true,disableJavaScriptFileLoading:true}});
  win.document.head.innerHTML='<meta name="theme-color" content="#f6f8fc">';
  win.document.body.innerHTML='<div id="app"></div>';
  if(appearance.visualHeight)Object.defineProperty(win,'visualViewport',{configurable:true,value:Object.assign(new win.EventTarget(),{height:appearance.visualHeight,offsetTop:0})});
@@ -256,4 +256,13 @@ test('a typed code joins the call it belongs to; a wrong code explains itself',a
   (a.find('#join-url') as HTMLInputElement).value='482-913';a.click('#join-link-form button');await tick();await tick();
   assert.ok(a.session());assert.equal(a.find('#dialog').hasAttribute('open'),false);assert.equal(a.requests(),0);
  }finally{await a.close();}
+});
+
+test('a #start link opens a ready call with the given name, and a #call link still asks to join', async () => {
+ const a = app(false, { hash: '#start=guided&role=guide&name=Anna' });try{
+  await tick();assert.ok(a.session());assert.equal(a.session().config.name,'Anna');assert.equal(a.session().config.role,'guide');assert.equal(a.session().config.mode,'guided');
+ }finally{await a.close();}
+ const b = app(false, { hash: '#call=abc&key=' + 'a'.repeat(64) + '&name=Anna' });try{
+  await tick();assert.equal(b.session(),undefined);b.click('#join-call');await tick();assert.equal(b.session().config.name,'Anna');
+ }finally{await b.close();}
 });

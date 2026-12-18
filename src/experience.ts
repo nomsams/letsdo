@@ -23,3 +23,17 @@ export function friendlyProblem(reason: string) {
   if (/left the call|Call ended|media call ended/i.test(reason)) return { title: 'Your call has ended', detail: 'Your microphone, camera, and screen sharing are off. You can start another call whenever you like.' };
   return { title: 'We couldn’t keep you connected', detail: 'Check that both devices are online. Try again, or switch from Wi-Fi to mobile data. If the problem continues, ask someone to check Advanced connection settings.' };
 }
+
+// Deep link: another app (for example a workshop's service tool) can open Near ready to go with
+// #start=guided|video|voice&role=guide|camera&name=Anna. Nothing here carries a secret.
+export function cleanName(value: string | null | undefined, fallback = 'Someone') {
+  const name = String(value ?? '').replace(/[\u0000-\u001f\u007f-\u009f\u200b-\u200f\u202a-\u202e\u2066-\u2069]/g, '').replace(/\s+/g, ' ').trim().slice(0, 40);
+  return name || fallback;
+}
+export function startFromHash(hash: string): { mode: Mode; role: Role; name: string } | null {
+  const p = new URLSearchParams(hash.replace(/^#/, ''));
+  const mode = p.get('start');
+  if (mode !== 'guided' && mode !== 'video' && mode !== 'voice') return null;
+  const role = p.get('role') === 'camera' ? 'camera' : 'guide';
+  return { mode, role, name: cleanName(p.get('name')) };
+}
