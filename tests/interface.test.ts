@@ -9,7 +9,7 @@ const bundle = await build({entryPoints:['src/main.ts'],bundle:true,write:false,
  export class CallSession {
   accepted=false; peer={id:'host'}; connected=false;
   constructor(config,hooks,invitation){this.config=config;this.hooks=hooks;window.__session=this;window.__count=(window.__count||0)+1;const n=window.__count;queueMicrotask(()=>invitation?hooks.joined('Alex','camera','guided'):hooks.invite(location.origin+location.pathname+'#call=test-'+n+'&key='+'a'.repeat(64)));}
-  accept(){this.accepted=true;} decline(){} close(){this.closed=true;} send(){} setStream(s){this.local=s;}
+  accept(){this.accepted=true;} decline(){} close(){this.closed=true;} send(p){(window.__sent=window.__sent||[]).push(p);} setStream(s){this.local=s;}
   async pauseVideo(paused){this.paused=paused;}
   async qualityStats(){return {received:200,lost:0,rtt:.05};}
   async replaceAudio(track){this.local.getAudioTracks().forEach(t=>this.local.removeTrack(t));if(track)this.local.addTrack(track);}
@@ -40,7 +40,7 @@ function app(nativeShare=false,appearance:{theme?:string;systemDark?:boolean;sto
  Object.defineProperty(win.navigator,'clipboard',{value:{writeText:async(value:string)=>{copied=value;}}});
  Object.defineProperty(win.navigator,'share',{value:nativeShare?async(p:{url:string})=>{shared=p.url;}:undefined});
  win.HTMLMediaElement.prototype.play=async()=>{};
- win.HTMLCanvasElement.prototype.getContext=(()=>({drawImage(){},fillRect(){},getImageData(){return{data:new Uint8ClampedArray(144*4)};}})) as never;
+ win.HTMLCanvasElement.prototype.getContext=(()=>({drawImage(){},fillRect(){},getImageData(){return{data:Reflect.get(win,'__pixels')||new Uint8ClampedArray(144*4)};}})) as never;
  const fetched:string[]=[];
  Object.defineProperty(win,'fetch',{configurable:true,value:async(url:string,init?:{body?:string})=>{
   const path=new URL(url).pathname;fetched.push(path+(init?.body?' '+init.body:''));
@@ -283,4 +283,66 @@ test('an embedded waiting call tells only its trusted parent the code and state,
  const b = app(false, { hash: '#start=guided&role=camera&embed=1&parent=https://evil.example', parent: { postMessage: (m: unknown) => evil.push(m) } });try{
   await tick();await tick();assert.equal(evil.length, 0);
  }finally{await b.close();}
+});
+
+// Item lock: the guide taps once; the camera device tracks locally, draws the arrow, and reports positions back.
+function picture(cx:number,cy:number,blank=false){const pixels=new Uint8ClampedArray(160*120*4);for(let y=0;y<120;y++)for(let x=0;x<160;x++){const i=(y*160+x)*4,dx=x-cx+18,dy=y-cy+18,value=!blank&&dx>=0&&dy>=0&&dx<36&&dy<36?128+55*Math.sin(dx*.31+dy*.12)+45*Math.cos(dy*.27-dx*.09)+20*Math.sin(dx*dy*.01):45;pixels[i]=pixels[i+1]=pixels[i+2]=value;pixels[i+3]=255;}return pixels;}
+function sized(a:ReturnType<typeof app>){const video=a.find('#main-video'),stage=a.find('#stage') as HTMLElement&{setPointerCapture:()=>void};Object.defineProperties(video,{videoWidth:{value:160},videoHeight:{value:120},readyState:{value:4}});stage.getBoundingClientRect=()=>({left:0,top:0,width:400,height:300,right:400,bottom:300,x:0,y:0,toJSON(){return{};}});stage.setPointerCapture=()=>{};}
+function touch(a:ReturnType<typeof app>,type:'pointerdown'|'pointerup',x:number,y:number){const event=new a.win.MouseEvent(type,{clientX:x,clientY:y,bubbles:true});Object.defineProperty(event,'pointerId',{value:1});a.find('#stage').dispatchEvent(event as unknown as Event);}
+const sent=(a:ReturnType<typeof app>):any[]=>Reflect.get(a.win,'__sent')||[];
+
+test('guide taps an item: a tiny template is sent, the marker confirms from the camera device, and X or a double-tap lets go',async()=>{
+ const a=app();try{
+  a.click('[data-home-role="guide"]');a.click('[data-action="quick-start"]');await tick();a.session().hooks.request('Alex');a.click('#accept-call');a.click('#permission-cancel');await tick();a.session().hooks.stream(a.stream());sized(a);
+  Reflect.set(a.win,'__pixels',picture(70,60));
+  assert.equal(a.find('#select-item-button').hidden,false);a.click('#select-item-button');assert.equal(a.find('#select-item-button').getAttribute('aria-pressed'),'true');const clears=()=>sent(a).filter(p=>p.type==='clear').length,before=clears();
+  touch(a,'pointerdown',175,150);touch(a,'pointerup',175,150);
+  const lock=sent(a).find(p=>p.type==='lock');assert.ok(lock);assert.equal(lock.id,1);assert.equal(lock.patch.byteLength,256);assert.ok(Math.abs(lock.x-.4375)<.01);assert.ok(lock.width>0&&lock.height>0);
+  assert.equal(a.find('#target-marker').hidden,false);assert.match(a.find('#target-marker label').textContent!,/Locking/);
+  a.session().hooks.packet({type:'target',id:1,x:.45,y:.5,width:.2,height:.3});assert.match(a.find('#target-marker label').textContent!,/double-tap to remove/);
+  a.session().hooks.packet({type:'target',id:99,x:.9,y:.9});assert.ok(Math.abs(parseFloat(a.find('#target-marker').style.left)-180)<2);
+  a.click('[data-action="unlock"]');assert.equal(a.find('#target-marker').hidden,true);assert.equal(clears(),before+1);assert.match(a.find('#toast').textContent!,/Lock removed/);
+  touch(a,'pointerdown',175,150);touch(a,'pointerup',175,150);assert.equal(sent(a).filter(p=>p.type==='lock').length,2);a.session().hooks.packet({type:'target',id:2,x:.45,y:.5,width:.2,height:.3});
+  touch(a,'pointerdown',180,150);assert.equal(a.find('#target-marker').hidden,false);touch(a,'pointerdown',180,150);
+  assert.equal(a.find('#target-marker').hidden,true);assert.equal(clears(),before+2);
+  touch(a,'pointerdown',175,150);touch(a,'pointerup',175,150);a.session().hooks.packet({type:'lock-lost',id:3});assert.equal(a.find('#target-marker').hidden,true);assert.match(a.find('#toast').textContent!,/Item lost/);
+ }finally{await a.close();}
+});
+
+test('the camera device locks on locally, points an arrow at the item, follows it, and reports its position',async()=>{
+ const a=app(false,{devices:'allow'});try{
+  a.click('[data-action="quick-start"]');await tick();a.session().hooks.request('Alex');a.click('#accept-call');a.click('#allow-media');await tick();await tick();a.session().hooks.stream(a.stream());sized(a);
+  assert.equal(a.find('#main-video').hidden,false);
+  Reflect.set(a.win,'__pixels',picture(70,60,true));a.session().hooks.packet({type:'lock',id:5,x:.4375,y:.5,width:.225,height:.3});
+  assert.equal(JSON.stringify(sent(a).filter(p=>p.type==='lock-lost'||p.type==='target').map(p=>[p.type,p.id])),'[["lock-lost",5]]');assert.equal(a.find('#lock-arrow').hidden,true);
+  await new Promise(resolve=>setTimeout(resolve,170));Reflect.set(a.win,'__pixels',picture(70,60));a.session().hooks.packet({type:'lock',id:6,x:.4375,y:.5,width:.225,height:.3});
+  assert.equal(a.find('#lock-arrow').hidden,false);assert.equal(a.find('#target-marker').hidden,false);assert.equal(a.find('#lock-arrow').style.getPropertyValue('--angle'),'90deg');
+  const first=sent(a).filter(p=>p.type==='target').at(-1);assert.equal(first.id,6);assert.ok(Math.abs(first.x-70/160)<.02);
+  a.session().hooks.packet({type:'lock',id:7,x:.5,y:.5,width:.2,height:.2});assert.equal(sent(a).some(p=>p.id===7),false,'a burst of lock requests is ignored');
+  Reflect.set(a.win,'__pixels',picture(96,70));await new Promise(resolve=>setTimeout(resolve,200));
+  const latest=sent(a).filter(p=>p.type==='target').at(-1);assert.ok(Math.abs(latest.x-96/160)<.02,String(latest.x));assert.ok(Math.abs(latest.y-70/120)<.02);
+  assert.ok(Math.abs(parseFloat(a.find('#target-marker').style.left)-96/160*400)<4);
+  a.session().hooks.packet({type:'clear'});assert.equal(a.find('#lock-arrow').hidden,true);assert.equal(a.find('#target-marker').hidden,true);
+  const count=sent(a).length;await new Promise(resolve=>setTimeout(resolve,150));assert.equal(sent(a).length,count);
+ }finally{await a.close();}
+});
+
+test('a camera that goes off releases the lock on both sides instead of leaving a stale arrow',async()=>{
+ const a=app(false,{devices:'allow'});try{
+  a.click('[data-action="quick-start"]');await tick();a.session().hooks.request('Alex');a.click('#accept-call');a.click('#allow-media');await tick();await tick();a.session().hooks.stream(a.stream());sized(a);
+  Reflect.set(a.win,'__pixels',picture(70,60));a.session().hooks.packet({type:'lock',id:3,x:.4375,y:.5,width:.225,height:.3});assert.equal(a.find('#lock-arrow').hidden,false);
+  a.find('#main-video').hidden=true;await new Promise(resolve=>setTimeout(resolve,150));
+  assert.equal(a.find('#lock-arrow').hidden,true);assert.equal(a.find('#target-marker').hidden,true);assert.equal(sent(a).filter(p=>p.type==='lock-lost'&&p.id===3).length,1);assert.match(a.find('#toast').textContent!,/lock was released/);
+ }finally{await a.close();}
+});
+
+test('a lock that stops reporting is released on the guide side instead of leaving a frozen marker',async()=>{
+ const a=app();try{
+  a.click('[data-home-role="guide"]');a.click('[data-action="quick-start"]');await tick();a.session().hooks.request('Alex');a.click('#accept-call');a.click('#permission-cancel');await tick();a.session().hooks.stream(a.stream());sized(a);
+  Reflect.set(a.win,'__pixels',picture(70,60));a.click('#select-item-button');touch(a,'pointerdown',175,150);touch(a,'pointerup',175,150);
+  a.session().hooks.packet({type:'target',id:1,x:.45,y:.5,width:.2,height:.3});assert.equal(a.find('#target-marker').hidden,false);
+  const now=a.win.Date.now.bind(a.win.Date);a.win.Date.now=()=>now()+3000;
+  await new Promise(resolve=>setTimeout(resolve,300));
+  assert.equal(a.find('#target-marker').hidden,true);assert.equal(sent(a).at(-1).type,'clear');assert.match(a.find('#toast').textContent!,/stopped updating/);
+ }finally{await a.close();}
 });

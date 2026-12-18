@@ -30,7 +30,11 @@ let arrowPoint: Point = {x:.5,y:.5};
 let lastTarget: { point: Point; label: string; size?: {width:number;height:number} } | undefined;
 let lastPointer: Point | undefined;
 let pointerRequested = false;
+// Item lock: the guide taps once and sends a tiny template; the camera device tracks the item locally and sends positions back.
 const tracker = new PatchTracker();
+let lockSeq = 0, lockId = 0, lockConfirmed = false, lockTimer: ReturnType<typeof setTimeout> | undefined;
+let lastLockTap = 0, lockGen = 0, lastLockStep = 0, lastTargetSend = 0, lastLockStart = 0, lastTargetAt = 0, lastVideoTime = -1, videoMovedAt = 0;
+let lastSentTarget: Point | undefined;
 const outgoing = new Map<string,File>();
 const sending = new Set<string>();
 const incoming = new Map<string,{name:string;size:number;assembly?:FileAssembly;row:HTMLElement}>();
@@ -93,7 +97,7 @@ $('#app').innerHTML = `
       <canvas id="frozen-frame" hidden aria-label="Paused picture. Tap a part to mark it."></canvas>
       <div id="selection-box" hidden></div>
       <div class="stage-top"><span class="camera-label" id="camera-label">${icon('camera')} Demo camera <span>·</span> Try it out</span><button class="stage-fullscreen" data-action="fullscreen" aria-label="Make video fullscreen">${icon('maximize')}</button><span class="stage-encryption" id="stage-encryption">${icon('lock-keyhole')} Private by design</span></div>
-      <div id="guidance-layer" aria-hidden="true"><div id="direction-arrow" class="direction-arrow" hidden><svg viewBox="0 0 160 160"><defs><linearGradient id="arrow-fill" x1="0" y1="0" x2="1" y2="1"><stop stop-color="#bfdbfe"/><stop offset="1" stop-color="#60a5fa"/></linearGradient></defs><path d="M25 70h70V39l45 41-45 41V90H25z" fill="#1e40af" transform="translate(0 9)"/><path d="M25 70h70V39l45 41-45 41V90H25z" fill="url(#arrow-fill)" stroke="#dbeafe" stroke-width="2"/></svg></div><div id="depth-arrow" hidden><svg viewBox="0 0 120 140"><path d="m25 100 35-25 35 25v20L60 95l-35 25z"/><path d="m25 65 35-25 35 25v20L60 60 25 85z"/><path d="M25 30 60 5l35 25v20L60 25 25 50z"/></svg></div><div id="target-marker" class="target-marker" hidden><span></span><label>Target locked</label></div><div id="remote-pointer" hidden>${icon('mouse-pointer-2')}<span>Guide</span></div></div>
+      <div id="guidance-layer" aria-hidden="true"><div id="direction-arrow" class="direction-arrow" hidden><svg viewBox="0 0 160 160"><defs><linearGradient id="arrow-fill" x1="0" y1="0" x2="1" y2="1"><stop stop-color="#bfdbfe"/><stop offset="1" stop-color="#60a5fa"/></linearGradient></defs><path d="M25 70h70V39l45 41-45 41V90H25z" fill="#1e40af" transform="translate(0 9)"/><path d="M25 70h70V39l45 41-45 41V90H25z" fill="url(#arrow-fill)" stroke="#dbeafe" stroke-width="2"/></svg></div><div id="depth-arrow" hidden><svg viewBox="0 0 120 140"><path d="m25 100 35-25 35 25v20L60 95l-35 25z"/><path d="m25 65 35-25 35 25v20L60 60 25 85z"/><path d="M25 30 60 5l35 25v20L60 25 25 50z"/></svg></div><div id="lock-arrow" class="lock-arrow" hidden><svg viewBox="0 0 160 160"><path d="M25 70h70V39l45 41-45 41V90H25z" fill="#1e40af" transform="translate(0 9)"/><path d="M25 70h70V39l45 41-45 41V90H25z" fill="url(#arrow-fill)" stroke="#dbeafe" stroke-width="2"/></svg></div><div id="target-marker" class="target-marker" hidden><span></span><label>Target locked</label><button class="lock-remove" data-action="unlock" tabindex="-1" aria-label="Remove lock" title="Remove lock">${icon('x')}</button></div><div id="remote-pointer" hidden>${icon('mouse-pointer-2')}<span>Guide</span></div></div>
       <div class="demo-guide" id="demo-guide"><span class="demo-guide-icon">${icon('move')}</span><div><strong>Less explaining. More showing.</strong><span>Drag anywhere to guide the camera.</span></div></div>
       <div class="guidance-message" id="guidance-message" role="status" hidden></div>
       <div class="local-preview" id="local-preview" hidden><video id="local-video" autoplay playsinline muted></video><span>You</span></div>
@@ -101,9 +105,9 @@ $('#app').innerHTML = `
      </div>
      </div>
      <aside class="assistance-panel" aria-label="Call tools"><div class="assistance-heading"><span class="panel-eyebrow">WORK TOGETHER</span><h2 id="tools-title">Guide the camera</h2><p id="tools-description">A clear view. A clear next step.</p></div>
-     <div class="guide-toolbar" id="guide-toolbar"><div class="tool-heading">${icon('navigation')} <span>GUIDANCE</span></div><div class="tools"><button class="tool active" data-tool="direction" aria-pressed="true" title="Drag on the video to show a direction">${icon('move')}<span>Point the way</span></button><button class="tool" data-action="closer">${icon('zoom-in')}<span>Come closer</span></button><button class="tool extra-tool" data-action="pointer">${icon('mouse-pointer-2')}<span>Shared pointer</span></button></div></div>
+     <div class="guide-toolbar" id="guide-toolbar"><div class="tool-heading">${icon('navigation')} <span>GUIDANCE</span></div><div class="tools"><button class="tool active" data-tool="direction" aria-pressed="true" title="Drag on the video to show a direction">${icon('move')}<span>Point the way</span></button><button class="tool" data-action="closer">${icon('zoom-in')}<span>Come closer</span></button><button class="tool" data-tool="lock" id="select-item-button" aria-pressed="false" title="Tap an item to follow it. Double-tap it to let go.">${icon('scan-line')}<span>Lock on</span></button><button class="tool extra-tool" data-action="pointer">${icon('mouse-pointer-2')}<span>Shared pointer</span></button></div></div>
      <div class="assist-bar"><button class="button small" data-action="freeze" id="freeze-button">${icon('pause')}<span><strong>Pause & mark</strong><small>Circle a part on a still picture</small></span></button><button class="text-button" id="audio-only-button" data-action="audio-only" hidden>Use audio only</button></div>
-<details class="guidance-extra" id="extra-guidance"><summary aria-label="More guidance tools">${icon('ellipsis')}<span><span class="summary-wide">More tools</span><span class="summary-short">Tools</span></span>${icon('chevron-down','menu-chevron')}</summary><div class="guidance-extra-content"><button class="button small" data-action="select-item" id="select-item-button">${icon('scan-line')}<span><strong>Select item</strong><small>Follow a moving detail</small></span></button><button class="tool" data-action="hold">${icon('hand')}<span>Hold still</span></button><button class="icon-button clear-tool" data-action="clear" title="Remove arrows and markers" aria-label="Remove arrows and markers">${icon('x')}<span>Clear guidance</span></button></div></details>
+<details class="guidance-extra" id="extra-guidance"><summary aria-label="More guidance tools">${icon('ellipsis')}<span><span class="summary-wide">More tools</span><span class="summary-short">Tools</span></span>${icon('chevron-down','menu-chevron')}</summary><div class="guidance-extra-content"><button class="tool" data-action="hold">${icon('hand')}<span>Hold still</span></button><button class="icon-button clear-tool" data-action="clear" title="Remove arrows and markers" aria-label="Remove arrows and markers">${icon('x')}<span>Clear guidance</span></button></div></details>
 <p class="tools-hint" id="tools-hint">Drag on the picture to point the way.</p></aside>
      <div class="call-controls"><div class="connection-state"><span class="signal-icon">${icon('signal')}</span><span id="connection-text">Practice mode<small>Private call</small></span></div><div class="control-buttons"><button class="round-control labeled-control" id="mic-btn" data-action="mic" aria-label="Mute microphone">${icon('mic')}<span>Mic on</span></button><button class="round-control labeled-control" id="camera-btn" data-action="camera" aria-label="Turn camera off">${icon('video')}<span>Camera on</span></button><button class="round-control labeled-control screen-control" id="share-btn" data-action="share" aria-label="Share screen">${icon('monitor-up')}<span>Share screen</span></button><button class="round-control labeled-control chat-control" data-action="chat" aria-label="Open conversation">${icon('message-circle')}<span>Messages</span><b id="chat-unread" hidden></b></button><button class="round-control labeled-control" data-action="more" aria-label="More call options">${icon('ellipsis')}<span>More</span></button><button class="round-control labeled-control end-control" data-action="end" aria-label="Leave call">${icon('phone')}<span>Leave</span></button></div></div>
      <div class="sound-notice" id="sound-notice" hidden><span>${icon('volume-2')} Your browser paused the sound.</span><button class="button primary" data-action="sound">Turn on sound</button></div><div class="call-safety-status" id="call-safety-status">${icon('shield-check')} Practice mode — your camera and microphone are off.</div>
@@ -151,15 +155,17 @@ function updateNextStep(status='') {
 }
 function instruction(text: string, symbol='hand', duration=3000) { const el=$('#guidance-message');el.innerHTML=`${icon(symbol)}<span>${esc(text)}</span>`;el.hidden=false;$('#demo-guide').hidden=true;$('#depth-arrow').hidden=symbol!=='zoom-in';if(symbol==='zoom-in')$('#direction-arrow').hidden=true;paintIcons();clearTimeout(holdTimer);holdTimer=setTimeout(()=>{el.hidden=true;$('#depth-arrow').hidden=true;if(state.demo)$('#demo-guide').hidden=false;},duration); }
 function packet(p: Packet) { if(state.connected)session?.send(p); }
-function clearGuidance(send=true) {clearTimeout(holdTimer);tracker.stop();drag=undefined;lastTarget=undefined;lastPointer=undefined;$('#selection-box').hidden=true;$('#target-marker').hidden=true;$('#direction-arrow').hidden=true;$('#depth-arrow').hidden=true;$('#guidance-message').hidden=true;$('#remote-pointer').hidden=true;if(send)packet({type:'clear'});}
+function endLock(){tracker.stop();lockId=0;lockConfirmed=false;clearTimeout(lockTimer);lockGen++;$('#lock-arrow').hidden=true;$('#lock-arrow').classList.remove('searching');}
+function clearGuidance(send=true) {clearTimeout(holdTimer);endLock();drag=undefined;lastTarget=undefined;lastPointer=undefined;$('#selection-box').hidden=true;$('#target-marker').hidden=true;$('#direction-arrow').hidden=true;$('#depth-arrow').hidden=true;$('#guidance-message').hidden=true;$('#remote-pointer').hidden=true;if(send)packet({type:'clear'});}
 function setMode(mode: Mode) {if(!state.demo){toast('Choose a call mode when starting a new call.');return;}state.mode=mode;clearGuidance();renderState();}
 function renderConnectionBadge(){const reconnecting=/interrupt|reconnect/i.test(transportStatus);$('#session-indicator').classList.toggle('reconnecting',reconnecting);$('#session-indicator>span').textContent=reconnecting?'Reconnecting':state.connected?'Connected':'Connecting';}
+function toolHint(){return state.role==='guide'?(state.tool==='lock'?'Tap an item or draw a box to follow it. Double-tap it, or press ✕, to let go.':'Drag to point. Release to ask them to hold still.'):'Keep your camera steady. Follow the guide’s arrows.';}
 function renderState() {
  document.body.classList.toggle('is-connected',state.connected);document.body.classList.toggle('is-frozen',!!snapshotId);document.body.dataset.callRole=state.role;document.body.dataset.callMode=state.mode;
  $('#call-meta').hidden=state.demo;$('#timer').hidden=!state.connected;$('.quality-button').hidden=!state.connected;renderConnectionBadge();
  $('#tools-title').textContent=state.localSharing||state.remoteSharing?'Work on this screen':state.mode==='guided'&&state.role==='guide'?'Guide the camera':'Call tools';
  $('#tools-description').textContent=state.localSharing||state.remoteSharing?'Point out a detail, together.':state.mode==='guided'&&state.role==='guide'?'Help them find the right spot.':'Keep the conversation moving.';
- $('#tools-hint').textContent=state.role==='guide'?'Drag to point. Release to ask them to hold still.':'Keep your camera steady. Follow the guide’s arrows.';
+ $('#tools-hint').textContent=toolHint();
  $('.stage-fullscreen').hidden=typeof stage.requestFullscreen!=='function'||document.fullscreenEnabled===false;
  $<HTMLButtonElement>('#share-btn').disabled=!state.connected||captureBusy||audioOnly;$<HTMLButtonElement>('#share-btn').hidden=!navigator.mediaDevices?.getDisplayMedia;
  $('#share-btn').setAttribute('aria-label',state.localSharing?'Stop sharing screen':'Share screen');$('#share-btn').setAttribute('aria-pressed',String(state.localSharing));$('#share-btn').innerHTML=icon(state.localSharing?'screen-share-off':'monitor-up')+'<span>'+(state.localSharing?'Stop sharing':'Share screen')+'</span>';
@@ -218,7 +224,49 @@ function videoRect() {const b=stage.getBoundingClientRect(),canvas=$<HTMLCanvasE
 function pointFromEvent(e: PointerEvent): Point {const r=videoRect();const p=normalizedPoint(e.clientX,e.clientY,r);return{x:clamp((p.x-.5)/state.zoom+.5),y:clamp((p.y-.5)/state.zoom+.5)};}
 function place(el:HTMLElement,p:Point){const b=stage.getBoundingClientRect(),r=videoRect();el.style.left=`${r.left-b.left+((p.x-.5)*state.zoom+.5)*r.width}px`;el.style.top=`${r.top-b.top+((p.y-.5)*state.zoom+.5)*r.height}px`;}
 function drawArrow(p: Point, dx:number,dy:number) {const el=$('#direction-arrow');arrowPoint=p;place(el,p);el.style.setProperty('--angle',`${Math.atan2(dy,dx)*180/Math.PI}deg`);el.hidden=false;$('#depth-arrow').hidden=true;$('#guidance-message').hidden=true;$('#demo-guide').hidden=true;lastGuidance=Date.now();}
-function target(p:Point, label='Item locked',size?:{width:number;height:number}) {lastTarget={point:p,label,size};const el=$('#target-marker');place(el,p);const r=videoRect();el.style.width=`${(size?.width??.09)*r.width*state.zoom}px`;el.style.height=`${(size?.height??.09)*r.height*state.zoom}px`;el.hidden=false;$<HTMLLabelElement>('#target-marker label').textContent=label;}
+function target(p:Point, label='Item locked',size?:{width:number;height:number}) {lastTarget={point:p,label,size};const el=$('#target-marker');place(el,p);const r=videoRect();el.style.width=`${(size?.width??.09)*r.width*state.zoom}px`;el.style.height=`${(size?.height??.09)*r.height*state.zoom}px`;el.hidden=false;$<HTMLLabelElement>('#target-marker label').textContent=label;if(state.role==='camera'&&lockId)placeLockArrow(p,size);}
+// The camera person sees an arrow that stays beside the locked item, pointing at it from above (or from below near the top edge).
+function placeLockArrow(p:Point,size?:{width:number;height:number}){const el=$('#lock-arrow'),r=videoRect(),fromBelow=p.y<.3,half=(size?.height??.09)*r.height*state.zoom/2;place(el,p);el.style.setProperty('--angle',fromBelow?'-90deg':'90deg');el.style.setProperty('--dist',`${(el.offsetWidth||112)*.375+half+8}px`);el.hidden=false;}
+function insideTarget(p:Point){const t=lastTarget;if(!t)return false;return Math.abs(p.x-t.point.x)<=(t.size?.width??.09)/2+.03&&Math.abs(p.y-t.point.y)<=(t.size?.height??.09)/2+.03;}
+function removeLock(){if(!lockId&&!lastTarget)return;clearGuidance();toast('Lock removed.');}
+// Guide side: ask the camera device to lock on. It tracks locally, so only the first tap and a 256-byte template cross the network.
+function requestLock(p:Point,size?:{width:number;height:number}){
+ if(state.demo||!state.connected||!session){clearGuidance(false);toast(state.demo?'Item lock works in a real call. Start one to try it.':'Connect to your person first.');return;}
+ const shot=PatchTracker.capture(mainVideo,p,size);
+ if(!shot){clearGuidance();toast('Wait for live video, then tap the item again.');return;}
+ const id=lockId=lockSeq=lockSeq%0x7fffffff+1;lockConfirmed=false;
+ const patch=shot.patch?(shot.patch.buffer as ArrayBuffer):undefined;
+ packet({type:'lock',id,...shot.point,width:shot.width,height:shot.height,...(patch?{patch}:{})});
+ target(shot.point,'Locking…',{width:shot.width,height:shot.height});
+ clearTimeout(lockTimer);lockTimer=setTimeout(()=>{if(lockId===id&&!lockConfirmed){clearGuidance();toast('Could not lock on. Tap the item again, or choose a clearer detail.');}},4000);
+}
+// Camera side: find the item in this device's own frames and follow it as fast as the camera delivers them.
+function startLock(p:Packet){
+ const id=p.id as number,point={x:p.x as number,y:p.y as number},size=typeof p.width==='number'&&typeof p.height==='number'?{width:p.width,height:p.height}:undefined,patch=p.patch instanceof ArrayBuffer?new Uint8Array(p.patch):null;
+ if(Date.now()-lastLockStart<150)return; // a flood of requests must not keep the camera device busy
+ lastLockStart=Date.now();clearGuidance(false);
+ if(mainVideo.hidden||!tracker.lockFromTemplate(mainVideo,point,size,patch)){packet({type:'lock-lost',id});return;}
+ lockId=id;lastTargetSend=Date.now();lastSentTarget=tracker.position;lastVideoTime=-1;videoMovedAt=Date.now();
+ target(tracker.position,'Item locked',tracker.region);
+ packet({type:'target',id,...tracker.position,...tracker.region});
+ instruction('Item locked. Follow the arrow.','scan-line',2200);navigator.vibrate?.(20);
+ startLockLoop();
+}
+// Runs on each new camera frame; a timer runs it anyway when frames stop, so a stalled or hidden camera cannot leave a lock behind.
+function scheduleLockStep(gen:number){const video=mainVideo as HTMLVideoElement&{requestVideoFrameCallback?:(callback:()=>void)=>number};const frames=typeof video.requestVideoFrameCallback==='function';let done=false;const run=()=>{if(done)return;done=true;clearTimeout(timer);lockStep(gen);};const timer=setTimeout(run,frames?500:40);if(frames)video.requestVideoFrameCallback(run);}
+function loseLock(id:number,message:string){clearGuidance(false);packet({type:'lock-lost',id});toast(message);}
+function startLockLoop(){const gen=++lockGen;lastLockStep=Date.now();scheduleLockStep(gen);}
+function lockStep(gen:number){
+ if(gen!==lockGen||!tracker.active||!lockId||state.role!=='camera')return;
+ const now=lastLockStep=Date.now(),id=lockId;
+ if(mainVideo.hidden){loseLock(id,'Camera paused, so the lock was released.');return;}
+ if(mainVideo.currentTime!==lastVideoTime){lastVideoTime=mainVideo.currentTime;videoMovedAt=now;}else if(now-videoMovedAt>1500){loseLock(id,'The camera picture stopped, so the lock was released.');return;}
+ const p=tracker.update(mainVideo,now);
+ if(p){$('#lock-arrow').classList.remove('searching');target(p,'Item locked',tracker.region);const moved=!lastSentTarget||Math.hypot(p.x-lastSentTarget.x,p.y-lastSentTarget.y)>.002;if(now-lastTargetSend>=(moved?60:400)){lastTargetSend=now;lastSentTarget=p;packet({type:'target',id,...p,...tracker.region});}}
+ else if(!tracker.active){loseLock(id,'Item lost. Ask your guide to lock on again.');return;}
+ else{$('#lock-arrow').classList.add('searching');$<HTMLLabelElement>('#target-marker label').textContent='Looking…';}
+ scheduleLockStep(gen);
+}
 let drag: {start:Point;id:number;moved:boolean} | undefined;
 stage.addEventListener('pointerdown',e=>{
  if((e.target as HTMLElement).closest('button')||state.mode==='voice'&&!state.localSharing&&!state.remoteSharing)return;
@@ -228,7 +276,9 @@ stage.addEventListener('pointerdown',e=>{
  if((state.localSharing||state.remoteSharing)&&state.tool!=='pointer')return;
  if(state.tool==='pointer'&&!state.demo&&!state.remotePointerAllowed){toast('Ask your person to allow the shared pointer first.');return;}
  if(!state.demo&&!state.connected){toast('Connect to your person first.');return;}
- const p=pointFromEvent(e);stage.setPointerCapture(e.pointerId);drag={start:p,id:e.pointerId,moved:false};clearTimeout(holdTimer);tracker.stop();$('#target-marker').hidden=true;
+ const p=pointFromEvent(e);
+ if(state.tool==='lock'&&lockId&&insideTarget(p)){const now=Date.now();if(now-lastLockTap<350){lastLockTap=0;removeLock();}else lastLockTap=now;return;}
+ stage.setPointerCapture(e.pointerId);drag={start:p,id:e.pointerId,moved:false};clearTimeout(holdTimer);$('#target-marker').hidden=true;
  if(state.tool==='lock') {showSelection(p,p);return;}
  if(state.tool==='pointer'){sendPointer(p);return;}
  drawArrow(p,.15,0);packet({type:'arrow',...p,dx:.15,dy:0});
@@ -241,14 +291,15 @@ stage.addEventListener('pointermove',e=>{
  if(Date.now()-lastPointerSend>45){packet({type:'arrow',...drag.start,dx,dy});lastPointerSend=Date.now();}
 });
 function showSelection(a:Point,b:Point){const el=$('#selection-box'),r=videoRect(),box=stage.getBoundingClientRect();el.hidden=false;el.style.left=`${r.left-box.left+((Math.min(a.x,b.x)-.5)*state.zoom+.5)*r.width}px`;el.style.top=`${r.top-box.top+((Math.min(a.y,b.y)-.5)*state.zoom+.5)*r.height}px`;el.style.width=`${Math.max(.03,Math.abs(a.x-b.x))*r.width*state.zoom}px`;el.style.height=`${Math.max(.03,Math.abs(a.y-b.y))*r.height*state.zoom}px`;}
-function releaseDrag(e?:PointerEvent){if(!drag)return;const selected=drag;drag=undefined;$('#selection-box').hidden=true;if(state.tool==='lock'&&e?.type==='pointerup'){const end=pointFromEvent(e),large=Math.abs(end.x-selected.start.x)>.03&&Math.abs(end.y-selected.start.y)>.03;const p=large?{x:(end.x+selected.start.x)/2,y:(end.y+selected.start.y)/2}:selected.start,size=large?{width:Math.abs(end.x-selected.start.x),height:Math.abs(end.y-selected.start.y)}:undefined;if(tracker.lock(mainVideo,p,size)){target(p,'Item locked',tracker.region);packet({type:'target',...p,...tracker.region});instruction('Item locked. Move the camera slowly.','scan-line',1800);}else toast('Select a clear detail on live video. Try a smaller box around the item.');}else if(state.tool==='direction'){ $('#direction-arrow').hidden=true;instruction('Hold the camera still.');packet({type:'hold'});}}
+function releaseDrag(e?:PointerEvent){if(!drag)return;const selected=drag;drag=undefined;$('#selection-box').hidden=true;if(state.tool==='lock'&&e?.type==='pointerup'){const end=pointFromEvent(e),large=Math.abs(end.x-selected.start.x)>.03&&Math.abs(end.y-selected.start.y)>.03;const p=large?{x:(end.x+selected.start.x)/2,y:(end.y+selected.start.y)/2}:selected.start,size=large?{width:Math.abs(end.x-selected.start.x),height:Math.abs(end.y-selected.start.y)}:undefined;requestLock(p,size);}else if(state.tool==='direction'){ $('#direction-arrow').hidden=true;instruction('Hold the camera still.');packet({type:'hold'});}}
 stage.addEventListener('pointerup',releaseDrag);stage.addEventListener('pointercancel',()=>{drag=undefined;$('#selection-box').hidden=true;clearGuidance();});stage.addEventListener('lostpointercapture',releaseDrag);
 stage.addEventListener('keydown',e=>{if(state.role!=='guide'||state.mode!=='guided'||(!state.demo&&!state.connected))return;const d:Record<string,[number,number]>={ArrowLeft:[-.3,0],ArrowRight:[.3,0],ArrowUp:[0,-.3],ArrowDown:[0,.3]};if(d[e.key]){e.preventDefault();drawArrow({x:.5,y:.5},...d[e.key]);packet({type:'arrow',x:.5,y:.5,dx:d[e.key][0],dy:d[e.key][1]});}if(e.code==='Space'){e.preventDefault();instruction('Hold the camera still.');packet({type:'hold'});$('#direction-arrow').hidden=true;}});
 stage.addEventListener('keyup',e=>{if(e.key.startsWith('Arrow')){$('#direction-arrow').hidden=true;instruction('Hold the camera still.');packet({type:'hold'});}});
 function sendPointer(p:Point){lastPointer=p;const el=$('#remote-pointer');place(el,p);el.hidden=false;packet({type:'pointer',...p});}
 setInterval(()=>{
  if(!$('#direction-arrow').hidden&&Date.now()-lastGuidance>2200&&!drag)$('#direction-arrow').hidden=true;
- if(tracker.active){const p=tracker.update(mainVideo);if(p){target(p,'Item locked',tracker.region);packet({type:'target',...p,...tracker.region});}else if(!tracker.active){$('#target-marker').hidden=true;packet({type:'clear'});toast('Item lost. Select it again to keep following.');}}
+ if(tracker.active&&state.role==='camera'&&Date.now()-lastLockStep>1000)startLockLoop();
+ if(state.role==='guide'&&lockId&&lockConfirmed&&!drag&&Date.now()-lastTargetAt>2500){clearGuidance();toast('The lock stopped updating. Tap the item again.');}
 },170);
 
 function quickStart(){if(session){newCallDialog();return;}const mode=$<HTMLSelectElement>('#home-mode').value as Mode,role=$<HTMLSelectElement>('#home-role').value as Role;state.name='Someone';startSession(role,mode,false);}
@@ -359,7 +410,9 @@ function handlePacket(p:Packet){
  case 'hold':if(state.role==='camera'){$('#direction-arrow').hidden=true;instruction('Hold the camera still.');navigator.vibrate?.(30);}break;
  case 'closer':if(state.role==='camera'){instruction('Move the camera closer.','zoom-in',4500);navigator.vibrate?.([20,70,20]);}break;
  case 'further':if(state.role==='camera')instruction('Move your camera back a little.','zoom-out',4500);break;
- case 'target':if(state.role==='camera')target({x:p.x as number,y:p.y as number},'Item locked',typeof p.width==='number'&&typeof p.height==='number'?{width:p.width,height:p.height}:undefined);break;
+ case 'lock':if(state.role==='camera'&&state.mode==='guided')startLock(p);break;
+ case 'target':if(state.role==='guide'&&lockId&&!drag&&(p.id===undefined||p.id===lockId)){lockConfirmed=true;lastTargetAt=Date.now();clearTimeout(lockTimer);target({x:p.x as number,y:p.y as number},'Locked · double-tap to remove',typeof p.width==='number'&&typeof p.height==='number'?{width:p.width,height:p.height}:undefined);}break;
+ case 'lock-lost':if(state.role==='guide'&&lockId&&(p.id===undefined||p.id===lockId)){clearGuidance(false);toast('Item lost. Tap it again to keep following.');}break;
  case 'clear':clearGuidance(false);break;
  case 'screen':state.remoteSharing=p.enabled as boolean;state.zoom=1;state.remotePointerAllowed=false;state.pointerAllowed=false;if(p.enabled&&state.localSharing&&session&&session.peer.id>(session.data?.peer||'')){void stopSharing();toast('Your person also shared. Showing their screen first.');}clearGuidance(false);renderState();break;
  case 'camera-state':remoteCameraOn=p.enabled as boolean;renderMedia();break;
@@ -385,7 +438,7 @@ $<HTMLInputElement>('#file-input').addEventListener('change',e=>{const input=e.t
 function receiveFileOffer(p:Packet){const id=String(p.id);if(incoming.has(id))return;if(incoming.size>=3||receivedBytes+Array.from(incoming.values()).reduce((sum,f)=>sum+f.size,0)+Number(p.size)>50*1024*1024){packet({type:'file-reject',id});toast('Clear received files or finish pending transfers before receiving more.');return;}const name=safeFilename(String(p.name)),size=p.size as number,row=fileRow(id,name,size,false,'Wants to send a file');incoming.set(id,{name,size,row});const buttons=document.createElement('div');buttons.className='file-actions';buttons.innerHTML='<button class="button small" data-file-decline>Decline</button><button class="button primary small" data-file-accept>Receive</button>';row.append(buttons);buttons.querySelector('[data-file-accept]')!.addEventListener('click',()=>{const f=incoming.get(id);if(!f)return;f.assembly=new FileAssembly(size);packet({type:'file-accept',id});buttons.remove();row.querySelector('.file-status')!.textContent='Receiving…';});buttons.querySelector('[data-file-decline]')!.addEventListener('click',()=>{packet({type:'file-reject',id});incoming.delete(id);buttons.remove();row.querySelector('.file-status')!.textContent='Declined';});scrollMessages();}
 async function sendFile(id:string){const file=outgoing.get(id),active=session;if(!file||!active||sending.has(id))return;sending.add(id);const status=document.getElementById(`file-${id}`)?.querySelector('.file-status');try{for(let offset=0;offset<file.size;offset+=CHUNK_SIZE){const deadline=Date.now()+15000;while(active.bufferedAmount>512*1024&&session===active&&active.connected){if(Date.now()>deadline)throw new Error('Transfer timed out');await new Promise(r=>setTimeout(r,60));}if(session!==active||!active.connected)throw new Error('Disconnected');const data=await file.slice(offset,offset+CHUNK_SIZE).arrayBuffer();if(session!==active||!active.connected||!outgoing.has(id))throw new Error('Transfer cancelled');if(active.send({type:'file-chunk',id,data})===false)throw new Error('Disconnected');if(status)status.textContent=`Sending · ${Math.min(100,Math.round((offset+data.byteLength)/file.size*100))}%`;}active.send({type:'file-end',id});if(status)status.textContent='Sent · '+formatSize(file.size);}catch{if(status)status.textContent='Transfer interrupted';}finally{outgoing.delete(id);sending.delete(id);}}
 
-function setTool(tool:string){clearGuidance();state.tool=tool;document.querySelectorAll<HTMLElement>('[data-tool]').forEach(b=>{b.classList.toggle('active',b.dataset.tool===tool);b.setAttribute('aria-pressed',String(b.dataset.tool===tool));});$('#select-item-button').setAttribute('aria-pressed',String(tool==='lock'));stage.classList.toggle('pointer-mode',tool==='pointer');const menu=$<HTMLDetailsElement>('#extra-guidance');menu.classList.toggle('has-selection',tool==='lock');if(tool==='lock'&&menu.open){menu.open=false;stage.focus({preventScroll:true});}if(tool==='lock')instruction('Tap an item or draw a box around it.','scan-line',4500);}
+function setTool(tool:string){clearGuidance();state.tool=tool;document.querySelectorAll<HTMLElement>('[data-tool]').forEach(b=>{b.classList.toggle('active',b.dataset.tool===tool);b.setAttribute('aria-pressed',String(b.dataset.tool===tool));});$('#select-item-button').setAttribute('aria-pressed',String(tool==='lock'));stage.classList.toggle('pointer-mode',tool==='pointer');const menu=$<HTMLDetailsElement>('#extra-guidance');menu.classList.toggle('has-selection',tool==='lock');if(tool==='lock'&&menu.open){menu.open=false;stage.focus({preventScroll:true});}$('#tools-hint').textContent=toolHint();if(tool==='lock')instruction('Tap an item or draw a box around it. Double-tap it to let go.','scan-line',4500);}
 function pointerAction(){if(state.demo){setTool(state.tool==='pointer'?'direction':'pointer');toast('Preview: drag to show a shared pointer. In a call, the screen owner must allow it.');return;}if(state.pointerAllowed){state.pointerAllowed=false;packet({type:'pointer-permission',enabled:false});$('#remote-pointer').hidden=true;toast('Shared pointer revoked.');return;}if(!state.remoteSharing){toast('Shared pointer is available when your person shares their screen. It cannot control their desktop.');return;}if(state.remotePointerAllowed)setTool(state.tool==='pointer'?'direction':'pointer');else{pointerRequested=true;packet({type:'pointer-request'});toast('Asking your person to allow a shared pointer…');}}
 async function tiltEnable(){
  try {const ctor=DeviceOrientationEvent as typeof DeviceOrientationEvent & {requestPermission?:()=>Promise<string>};if(ctor.requestPermission&&await ctor.requestPermission()!=='granted'){toast('Motion permission wasn’t granted. Guidance still works without it.');return;}state.tilt=true;tiltBaseline=undefined;toast('Waiting for motion sensor data…');clearTimeout(sensorTimer);sensorTimer=setTimeout(()=>{if(!tiltBaseline){state.tilt=false;toast('No motion sensor detected. Touch guidance is still available.');}},4000);}catch{toast('Motion sensors are unavailable in this browser.');}
@@ -407,7 +460,7 @@ function settingsDialog(){const saved=savedNetwork();showDialog(`<div class="dia
 document.querySelectorAll<HTMLButtonElement>('[data-mode]').forEach(b=>b.addEventListener('click',()=>setMode(b.dataset.mode as Mode)));
 document.querySelectorAll<HTMLButtonElement>('[data-tool]').forEach(b=>b.addEventListener('click',()=>{if(state.role==='guide')setTool(b.dataset.tool!);}));
  const actions:Record<string,()=>void>={
- freeze:()=>void freezeFrame(),resume:()=>resumeLive(),'select-item':()=>setTool('lock'),
+ freeze:()=>void freezeFrame(),resume:()=>resumeLive(),unlock:removeLock,
  'clear-marks':()=>{snapshotMarks.length=0;paintSnapshot();packet({type:'snapshot-clear'});},
  'audio-only':()=>void toggleAudioOnly(),
  theme:()=>themeController.toggle(),'connection-info':connectionDialog,

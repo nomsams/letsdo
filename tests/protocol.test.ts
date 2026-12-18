@@ -30,3 +30,8 @@ test('file assembly rejects incomplete, oversized, and overflowing transfers',as
  const f=new FileAssembly(3);f.append(new Uint8Array([1,2]).buffer);assert.throws(()=>f.finish());assert.throws(()=>f.append(new ArrayBuffer(2)));f.append(new Uint8Array([3]).buffer);assert.deepEqual([...new Uint8Array(await f.finish().arrayBuffer())],[1,2,3]);
  assert.equal(safeFilename('../../<bad>.html'),'.._..__bad_.html');
 });
+test('item lock packets carry a bounded id, an in-range point, and a template of exactly 256 bytes',()=>{
+ const lock={type:'lock',id:7,x:.4,y:.6,width:.2,height:.25};
+ for(const p of [lock,{...lock,patch:new ArrayBuffer(256)},{type:'lock-lost',id:7},{type:'lock-lost'},{type:'target',id:7,x:.1,y:.9,width:.1,height:.1},{type:'target',x:.1,y:.9}])assert.equal(validPacket(p),true);
+ for(const p of [{...lock,id:undefined},{...lock,id:-1},{...lock,id:1.5},{...lock,x:1.2},{...lock,width:0},{...lock,height:2},{...lock,patch:new ArrayBuffer(255)},{...lock,patch:new ArrayBuffer(2048)},{...lock,patch:'x'.repeat(256)},{type:'lock-lost',id:'7'},{type:'target',id:-3,x:.1,y:.9}])assert.equal(validPacket(p),false);
+});
