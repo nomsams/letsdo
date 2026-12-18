@@ -25,7 +25,7 @@ export class CallSession {
   private recoveryDeadline?: ReturnType<typeof setTimeout>;
   constructor(public config: SessionConfig, private hooks: Hooks, private invitation?: {peer:string;token:string}) {
     this.token = invitation?.token || randomToken();
-    this.peer = new Peer({ ...(config.signaling || {}), config: { iceServers: config.iceServers }, debug: 0 });
+    this.peer = new Peer({ ...(config.signaling || {}), config: { iceServers: config.iceServers, iceCandidatePoolSize: 2 }, debug: 0 });
     hooks.status('Getting your call ready…');
     this.connectTimer = setTimeout(() => this.fail('Connection timed out. Check your network or configure a TURN relay in Settings.'), 45000);
     this.peer.on('open', id => {
