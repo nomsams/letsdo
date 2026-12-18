@@ -20,3 +20,15 @@ test('permission and expired-link failures offer specific next steps instead of 
  assert.match(friendlyProblem('Media connection failed. TURN relay').detail,/both devices are online/i);
  assert.equal(friendlyProblem('Call ended. Your camera and microphone are off.').title,'Your call has ended');
 });
+
+import { startFromHash, cleanName } from '../src/experience.ts';
+test('deep link starts a call only for known modes and cleans the name', () => {
+  assert.deepEqual(startFromHash('#start=guided&role=guide&name=Anna'), { mode: 'guided', role: 'guide', name: 'Anna' });
+  assert.deepEqual(startFromHash('#start=voice&role=camera'), { mode: 'voice', role: 'camera', name: 'Someone' });
+  assert.equal(startFromHash('#start=hack'), null);
+  assert.equal(startFromHash('#call=x&key=' + 'a'.repeat(64)), null);
+  assert.equal(startFromHash('#start=video&role=other')?.role, 'guide');
+  assert.equal(cleanName('  An\u202ena\u0000  \n Lind  '), 'Anna Lind');
+  assert.equal(cleanName('x'.repeat(100)).length, 40);
+  assert.equal(cleanName(''), 'Someone');
+});
