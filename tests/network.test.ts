@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { validIceServers, fetchIceServers, buildIceServers, FALLBACK_ICE, createCode, redeemCode } from '../src/network.ts';
+import { validIceServers, fetchIceServers, buildIceServers, FALLBACK_ICE, createCode, redeemCode, looksLikeCode, formatCode } from '../src/network.ts';
 
 const reply = (body: unknown, ok = true) => (async () => ({ ok, json: async () => body })) as unknown as typeof fetch;
 
@@ -24,4 +24,10 @@ test('codes round trip through the service', async () => {
   assert.deepEqual(await createCode({ peer: 'p', token: 'a'.repeat(64) }, 'https://x', reply({ code: '123456', expiresIn: 600 })), { code: '123456', expiresIn: 600 });
   assert.deepEqual(await redeemCode('123456', 'https://x', reply({ peer: 'p', token: 't' })), { peer: 'p', token: 't' });
   assert.deepEqual(await redeemCode('000000', 'https://x', reply({ error: 'That code is not valid or has expired' }, false)), { error: 'That code is not valid or has expired' });
+});
+
+test('recognises and formats codes', () => {
+  assert.ok(looksLikeCode('482913')); assert.ok(looksLikeCode(' 482 913 ')); assert.ok(looksLikeCode('482-913'));
+  assert.ok(!looksLikeCode('https://x/#call=a&key=b')); assert.ok(!looksLikeCode('12345')); assert.ok(!looksLikeCode('48291a'));
+  assert.equal(formatCode('482913'), '482 913');
 });

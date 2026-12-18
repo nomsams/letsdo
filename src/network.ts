@@ -48,3 +48,6 @@ export async function redeemCode(code: string, base = CONNECT_URL, doFetch: Fetc
     return r.ok && j.peer && j.token ? { peer: j.peer, token: j.token } : { error: j.error || 'That code did not work' };
   } catch { return { error: 'Could not reach the code service. Check your connection.' }; }
 }
+
+export function looksLikeCode(value: string): boolean { return /^\s*\d{3}[\s-]?\d{3}\s*$/.test(value); }
+export function formatCode(code: string): string { return code.length === 6 ? `${code.slice(0, 3)} ${code.slice(3)}` : code; }
