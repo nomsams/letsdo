@@ -21,7 +21,7 @@ test('permission and expired-link failures offer specific next steps instead of 
  assert.equal(friendlyProblem('Call ended. Your camera and microphone are off.').title,'Your call has ended');
 });
 
-import { startFromHash, cleanName } from '../src/experience.ts';
+import { startFromHash, cleanName, embedFromHash } from '../src/experience.ts';
 test('deep link starts a call only for known modes and cleans the name', () => {
   assert.deepEqual(startFromHash('#start=guided&role=guide&name=Anna'), { mode: 'guided', role: 'guide', name: 'Anna' });
   assert.deepEqual(startFromHash('#start=voice&role=camera'), { mode: 'voice', role: 'camera', name: 'Someone' });
@@ -31,4 +31,12 @@ test('deep link starts a call only for known modes and cleans the name', () => {
   assert.equal(cleanName('  An\u202ena\u0000  \n Lind  '), 'Anna Lind');
   assert.equal(cleanName('x'.repeat(100)).length, 40);
   assert.equal(cleanName(''), 'Someone');
+});
+
+test('embedding needs a trusted parent origin and a known mode', () => {
+  assert.deepEqual(embedFromHash('#embed=1&parent=https://nomram.github.io'), { parent: 'https://nomram.github.io', quiet: false });
+  assert.deepEqual(embedFromHash('#embed=wait&parent=http://localhost:5173'), { parent: 'http://localhost:5173', quiet: true });
+  assert.equal(embedFromHash('#embed=1&parent=https://evil.example'), null);
+  assert.equal(embedFromHash('#embed=1'), null);
+  assert.equal(embedFromHash('#embed=2&parent=https://nomram.github.io'), null);
 });

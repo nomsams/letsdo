@@ -37,3 +37,13 @@ export function startFromHash(hash: string): { mode: Mode; role: Role; name: str
   const role = p.get('role') === 'camera' ? 'camera' : 'guide';
   return { mode, role, name: cleanName(p.get('name')) };
 }
+
+// Embedding: a trusted app that shows Near in a frame (for example Maskinpark) adds embed=1 (or embed=wait for a person who is
+// only waiting for a helper) and parent=<its origin> to the link. Near then sends it short status messages, addressed to that origin only.
+export const EMBED_PARENTS = ['https://nomram.github.io', 'http://127.0.0.1:5173', 'http://localhost:5173'];
+export function embedFromHash(hash: string): { parent: string; quiet: boolean } | null {
+  const p = new URLSearchParams(hash.replace(/^#/, ''));
+  const parent = p.get('parent'), mode = p.get('embed');
+  if (!parent || !EMBED_PARENTS.includes(parent) || (mode !== '1' && mode !== 'wait')) return null;
+  return { parent, quiet: mode === 'wait' };
+}

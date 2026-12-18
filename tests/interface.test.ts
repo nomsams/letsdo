@@ -19,8 +19,9 @@ const bundle = await build({entryPoints:['src/main.ts'],bundle:true,write:false,
 }]});
 const source=bundle.outputFiles[0].text;
 const tick=()=>new Promise(resolve=>setTimeout(resolve,0));
-function app(nativeShare=false,appearance:{theme?:string;systemDark?:boolean;storageBlocked?:boolean;visualHeight?:number;devices?:'denied'|'allow'|'mic-denied'|'camera-denied';hash?:string}={}){
+function app(nativeShare=false,appearance:{theme?:string;systemDark?:boolean;storageBlocked?:boolean;visualHeight?:number;devices?:'denied'|'allow'|'mic-denied'|'camera-denied';hash?:string;parent?:unknown}={}){
  const win=new Window({url:'http://localhost:5173/'+(appearance.hash||''),width:390,height:844,settings:{enableJavaScriptEvaluation:true,disableCSSFileLoading:true,disableJavaScriptFileLoading:true}});
+ if(appearance.parent)Object.defineProperty(win,'parent',{configurable:true,value:appearance.parent});
  win.document.head.innerHTML='<meta name="theme-color" content="#f6f8fc">';
  win.document.body.innerHTML='<div id="app"></div>';
  if(appearance.visualHeight)Object.defineProperty(win,'visualViewport',{configurable:true,value:Object.assign(new win.EventTarget(),{height:appearance.visualHeight,offsetTop:0})});
@@ -264,5 +265,22 @@ test('a #start link opens a ready call with the given name, and a #call link sti
  }finally{await a.close();}
  const b = app(false, { hash: '#call=abc&key=' + 'a'.repeat(64) + '&name=Anna' });try{
   await tick();assert.equal(b.session(),undefined);b.click('#join-call');await tick();assert.equal(b.session().config.name,'Anna');
+ }finally{await b.close();}
+});
+
+test('an embedded waiting call tells only its trusted parent the code and state, and hides the sharing card', async () => {
+ const posts: Array<[any, string]> = [];
+ const a = app(false, { hash: '#start=guided&role=camera&embed=wait&parent=http://localhost:5173&name=Kund', parent: { postMessage: (m: any, origin: string) => posts.push([m, origin]) } });try{
+  await tick();await tick();
+  assert.ok(posts.some(([m]) => m.source === 'near' && m.type === 'ready'));
+  assert.ok(posts.some(([m, o]) => m.type === 'code' && m.code === '482913' && o === 'http://localhost:5173'));
+  assert.ok(posts.every(([, o]) => o === 'http://localhost:5173'));
+  assert.equal(a.find('#invitation-card').hidden, true);
+  assert.match(a.find('#lobby-title').textContent || '', /Waiting for a mechanic/);
+  a.session().hooks.stream({});await tick();assert.ok(posts.some(([m]) => m.type === 'state' && m.state === 'connected'));
+ }finally{await a.close();}
+ const evil: Array<unknown> = [];
+ const b = app(false, { hash: '#start=guided&role=camera&embed=1&parent=https://evil.example', parent: { postMessage: (m: unknown) => evil.push(m) } });try{
+  await tick();await tick();assert.equal(evil.length, 0);
  }finally{await b.close();}
 });
