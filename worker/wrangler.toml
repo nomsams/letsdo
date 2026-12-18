@@ -1,0 +1,20 @@
+name = "near-connect"
+main = "src/index.js"
+compatibility_date = "2025-01-01"
+workers_dev = true
+
+[vars]
+# Comma-separated browser origins allowed to call this Worker.
+ALLOWED_ORIGINS = "https://nomsams.github.io,https://nomram.github.io,http://localhost:5173,http://127.0.0.1:5173"
+
+[[durable_objects.bindings]]
+name = "CODES"
+class_name = "Codes"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["Codes"]
+
+# Secrets (never in this file), set with `npx wrangler secret put <NAME>`:
+#   TURN_KEY_ID     Cloudflare Realtime TURN key id
+#   TURN_API_TOKEN  Cloudflare Realtime TURN API token

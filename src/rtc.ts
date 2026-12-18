@@ -17,7 +17,7 @@ export class MediaTransport {
   private videoPaused = false;
   constructor(local: MediaStream, iceServers: RTCIceServer[], callbacks: Callbacks, initiator = true) {
     this.local = local; this.callbacks = callbacks;
-    this.pc = new RTCPeerConnection({ iceServers });
+    this.pc = new RTCPeerConnection({ iceServers, iceCandidatePoolSize: 2 });
     if (initiator) this.slots = {
       audio: this.pc.addTransceiver(local.getAudioTracks()[0] ?? 'audio', { direction: 'sendrecv', streams: [local] }),
       video: this.pc.addTransceiver(local.getVideoTracks()[0] ?? 'video', { direction: 'sendrecv', streams: [local] }),
