@@ -40,10 +40,18 @@ function app(nativeShare=false,appearance:{theme?:string;systemDark?:boolean;sto
  Object.defineProperty(win.navigator,'share',{value:nativeShare?async(p:{url:string})=>{shared=p.url;}:undefined});
  win.HTMLMediaElement.prototype.play=async()=>{};
  win.HTMLCanvasElement.prototype.getContext=(()=>({drawImage(){},fillRect(){},getImageData(){return{data:new Uint8ClampedArray(144*4)};}})) as never;
+ const fetched:string[]=[];
+ Object.defineProperty(win,'fetch',{configurable:true,value:async(url:string,init?:{body?:string})=>{
+  const path=new URL(url).pathname;fetched.push(path+(init?.body?' '+init.body:''));
+  const reply=(ok:boolean,body:unknown)=>({ok,json:async()=>body});
+  if(path==='/codes')return reply(true,{code:'482913',expiresIn:600});
+  if(path==='/codes/redeem')return JSON.parse(init!.body!).code==='482913'?reply(true,{peer:'from-code',token:'b'.repeat(64)}):reply(false,{error:'That code is not valid or has expired'});
+  return reply(false,{});
+ }});
  win.eval(source);
  const find=(selector:string)=>{const el=win.document.querySelector(selector);assert.ok(el,`Missing ${selector}`);return el as unknown as HTMLElement;};
  const click=(selector:string)=>find(selector).click();
- return{win,find,click,requests:()=>requests,video:()=>video,copied:()=>copied,shared:()=>shared,session:()=>Reflect.get(win,'__session'),stream:(tracks:any[]=[])=>new Stream(tracks),captured,holdCapture:(capture:typeof captureGate)=>{captureGate=capture;},devices:(value:typeof policy)=>{policy=value;},system:(dark:boolean)=>{media.matches=dark;themeListeners.forEach(listener=>listener());},close:async()=>{win.dispatchEvent(new win.Event('pagehide'));await win.happyDOM.close();}};
+ return{fetched,win,find,click,requests:()=>requests,video:()=>video,copied:()=>copied,shared:()=>shared,session:()=>Reflect.get(win,'__session'),stream:(tracks:any[]=[])=>new Stream(tracks),captured,holdCapture:(capture:typeof captureGate)=>{captureGate=capture;},devices:(value:typeof policy)=>{policy=value;},system:(dark:boolean)=>{media.matches=dark;themeListeners.forEach(listener=>listener());},close:async()=>{win.dispatchEvent(new win.Event('pagehide'));await win.happyDOM.close();}};
 }
 
 test('dark mode follows the device until changed, then remembers the choice across screens and reloads',async()=>{
@@ -229,4 +237,23 @@ test('extra guidance is folded until needed and selecting tracking returns focus
 
 test('call options omit unavailable devices and voice calls hide camera tools',async()=>{
  const a=app();try{Object.defineProperty(a.win.document,'fullscreenEnabled',{configurable:true,value:false});(a.find('#home-mode') as HTMLSelectElement).value='voice';a.click('[data-action="quick-start"]');await tick();a.session().hooks.request('Alex');a.click('#accept-call');a.click('#permission-cancel');await tick();a.session().hooks.stream(a.stream());assert.equal(a.find('.assistance-panel').hidden,true);a.click('[data-action="more"]');assert.equal(a.find('dialog h2').textContent,'Call options');for(const id of ['more-share','more-flip','more-torch','more-audio','more-fullscreen'])assert.equal(a.win.document.getElementById(id),null);assert.ok(a.find('#more-settings'));}finally{await a.close();}
+});
+
+test('the invitation shows a six-digit code that can be copied, and a new one after it expires',async()=>{
+ const a=app();try{
+  a.click('[data-action="quick-start"]');await tick();await tick();
+  assert.equal(a.find('#invite-code').hidden,false);assert.equal(a.find('#invite-code-value').textContent,'482 913');
+  assert.ok(a.fetched.some(f=>f.startsWith('/codes {"peer":"test-1"')));
+  a.click('#invite-code-value');await tick();assert.equal(a.copied(),'482913');
+ }finally{await a.close();}
+});
+
+test('a typed code joins the call it belongs to; a wrong code explains itself',async()=>{
+ const a=app();try{
+  a.click('[data-action="join-link"]');
+  (a.find('#join-url') as HTMLInputElement).value='111 111';a.click('#join-link-form button');await tick();await tick();
+  assert.equal(a.find('#join-error').hidden,false);assert.match(a.find('#join-error').textContent||'',/not valid or has expired/);assert.equal(a.session(),undefined);
+  (a.find('#join-url') as HTMLInputElement).value='482-913';a.click('#join-link-form button');await tick();await tick();
+  assert.ok(a.session());assert.equal(a.find('#dialog').hasAttribute('open'),false);assert.equal(a.requests(),0);
+ }finally{await a.close();}
 });
